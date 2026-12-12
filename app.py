@@ -1,94 +1,148 @@
-# importazione delle librerie
-import pandas as pd
-import pandas_ta as ta
-import numpy as np
-import matplotlib.pyplot as plt
-from scipy.signal import argrelextrema
-from itertools import combinations, permutations
-
 import Lib.Funtions as fn
-import Lottomatica.Funtions as Lfn
-import Models.Lottomatica as Lottomatica
+from Models.Lottomatica import ArchivioEstrazioni, Numero
 import Models.Ruote as Rt
 from Lib.Path import PATH_ESTR
 
-# upload arhivio
-# chiediamo all'utente se vuole aggiornare l'archivio
-update = input("Vuoi aggiornare l'archivio? (s/n): ").lower()
-if update == 's':
-    # scarichiamo l'archivio
-    fn.update_archivio()
-    
-# chiediamo se vuoi continuare oppure chiudere il programma
-cont = input("Vuoi continuare? (s/n): ").lower()
-if cont != 's':
-    print("Programma chiuso.")
-    exit()
+# importiamo le librerie di gestione della console con i colori e le barre di progresso
+from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+from rich.theme import Theme
+from rich.prompt import Prompt
+from rich.text import Text
 
-ruota = "MI"
-""" ruote = Rt.RUOTE
-
-for rt in ruote:
-    # estraiamo le ruote
-    temp = Lottomatica.Lotto()
-    temp.set_ruota(rt)
-    temp.load_estrazioni()
-    temp.load_forecast() """
-
-lotto = Lottomatica.Lotto()
-lotto.set_ruota(ruota)
-lotto.set_estrazioni()
-lotto.load_forecast()
-
-# elenco delle previsioni
-previsioni = lotto.get_forecast()
-
-# settiamo il numero di estrazioni
-n_estr = 10
-col = f'tra{n_estr}'
-
-# creiamo un dataframe vuoto per le previsioni
-df_previsioni = pd.DataFrame(columns=['ruota', 'numero', 'n_uscite', 'totale_estrazioni', 'frequenza_attuale', 'ritardo_attuale', 'ritardo_massimo', 'ultimo_ritardo', 'ultima_scompensazione', 'scompensazione_attuale', 'spia_num', 'spia_rip', col, 'spia_estr'])
+from pathlib import Path
 
 
-for numero in previsioni:
-    lotto2 = Lottomatica.Lotto()
-    lotto2.set_ruota(ruota)
-    lotto2.set_estrazioni()
-    lotto2.set_number_statistics(numero, n_estr)
-    lotto2.calculate_trend()
-    # otteniamo le statistiche
-    stats = lotto2.get_statistics()
-    stats[col] = n_estr - Lfn.calcola_uscita_da_spia(stats['spia_num'], ruota, n_estr)
-    # creiamo una nuova riga con le statistiche
-    df_temp = pd.DataFrame(stats)
-    df_temp = df_temp.dropna(axis=1, how='all') # Rimuove le colonne con tutti NaN
-    if not df_temp.empty:
-        df_previsioni = pd.concat([df_previsioni, df_temp], ignore_index=True)
-    else:
-        print("Attenzione: Dopo la rimozione delle colonne vuote, il DataFrame è vuoto.")
-    #df_previsioni = pd.concat([df_previsioni, pd.DataFrame(stats)], ignore_index=True)
+# creiamo un oggetto di console per la gestione della stampa colorata
+tema = Theme({
+    "prompt.input": "bold green",
+    "prompt.default": "dim italic cyan",
+})
+console = Console(theme=tema)
 
-print(df_previsioni)
-print()
+# creiamo un oggetto di archivio estrazioni
+archivio = ArchivioEstrazioni(Rt.RUOTA_BARI, console)
+archivio.importa_estrazioni_web()
+archivio.carica_ruota()
 
-# salviamo solo le righe che hanno la colonna tra20 > 0 
-df_previsioni = df_previsioni[df_previsioni[col] > 0]
+# dichicariamo una lista di Numeri da 1 a 90
+numeri = list(range(1, 91))
+lista_numeri = []
 
-print(df_previsioni)
-print()
+# analizziamo ogni numero nella ruota
+with Progress(
+    SpinnerColumn(),
+    TextColumn("[progress.description]{task.description}"),
+    BarColumn(),
+    TaskProgressColumn(),
+    console=console
+) as progress:
+    task = progress.add_task("Analizzando numeri...", total=len(numeri))
+    for numero in numeri:
+        # printiamo una linea di separazione per ogni numero analizzato
+        console.print("-" * 60, style="dim")
+        console.print(f"Analizzando il numero [bold cyan]{numero}[/bold cyan]", style="bold yellow")
+        console.print(f"Recuperando informazioni per il numero {numero}...", style="dim")
+        console.print("-" * 60, style="dim")
+        
+        numero_obj = archivio.analizza_numero(numero)
+        lista_numeri.append(numero_obj)
+        # stampiamo le informazioni del numero analizzato senza sovrascrivere la barra di progresso
+        console.print(
+            #f"[bold cyan]N.{numero_obj.valore:02d}[/bold cyan] | "
+            f"Decina: [yellow]{numero_obj.decina}[/yellow] | "
+            f"Occorrenze: [green]{numero_obj.occorrenze}[/green] | "
+            f"Ritardo attuale: [magenta]{numero_obj.ritardo_attuale}[/magenta] | "
+            f"Ritardo massimo: [red]{numero_obj.ritardo_massimo}[/red] "
+        )
+        
+        probabilita = archivio.probabilita_uscita(numero)
+        numero_obj.k_min = probabilita["k_min"]
+        numero_obj.k_max = probabilita["k_max"]
+        numero_obj.distribuzione_probabilita_empirica = probabilita["distribuzione_probabilita_empirica"]
+        numero_obj.distribuzione_probabilita_reale = probabilita["distribuzione_probabilita_reale"]
+        numero_obj.distribuzione_differenze = probabilita["distribuzione_differenze"]
+        numero_obj.distribuzione_differenze_uscite = probabilita["distribuzione_differenze_uscite"]
+        numero_obj.distribuzione_uscite = probabilita["distribuzione_uscite"]
+        numero_obj.distribuzione_successiva = probabilita["distribuzione_successiva"]
+        numero_obj.uscite_numero = probabilita["uscite_numero"]
+        numero_obj.scompensazione = probabilita["scompensazione"]
+        numero_obj.statistiche = probabilita["statistiche"]
+        numero_obj.ciclo_in_corso = probabilita["ciclo_in_corso"]
+        
+        # printiamo un controllo che evidenzia come la lista delle uscite deve avere la stessa lunghezza della lista delle estrazioni
+        if len(numero_obj.estrazioni) != len(numero_obj.ritardi_precedenti):
+            console.print(f"[red]Errore: la lista delle uscite ha lunghezza {len(numero_obj.estrazioni)}, ma ci sono {len(numero_obj.ritardi_precedenti)} ritardi precedenti[/red]")
+        
+        
+        # convertiamo le distribuzioni in formato JSON colorato per una visualizzazione più chiara
+        dist_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_probabilita_empirica)
+        
+        # stampiamo le informazioni sulla probabilità di uscita del numero
+        console.print(
+            #f"[bold cyan]N.{numero_obj.valore:02d}[/bold cyan] | "
+            f"k_min: [blue]{numero_obj.k_min}[/blue] | "
+            f"k_max: [blue]{numero_obj.k_max}[/blue] | "
+            f"Distribuzione probabilità empirica di uscite:\n{dist_json}"
+        )
+        
+        # stampiamo la distribuzione della probabilità reale
+        dist_prob_reale_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_probabilita_reale)
+        console.print(
+            f"Distribuzione probabilità teorica di uscita:\n{dist_prob_reale_json}"
+        )
 
-# salviamo solo le righe che hanno un ritardo attuale maggiore della differenza  20 - tra20
-df_previsioni = df_previsioni[df_previsioni['ritardo_attuale'] > (n_estr - df_previsioni[col])]
+        # stampiamo la distribuzione delle differenze
+        dist_diff_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_differenze)
+        console.print(
+            f"Distribuzione differenze tra le probabilità:\n{dist_diff_json}"
+        )
+        
+        # stampiamo la distribuzione delle uscite
+        dist_uscite_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_uscite)
+        console.print(
+            f"Distribuzione uscite:\n{dist_uscite_json}"
+        )
+        
+        # stampiamo la distribuzione delle differenze di uscite
+        dist_diff_uscite_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_differenze_uscite)
+        console.print(
+            f"Distribuzione differenze tra uscite empiriche e uscite teoriche:\n{dist_diff_uscite_json}"
+        )
+        
+        # stampiamo la distribuzione successiva
+        dist_successiva_json = fn.formatta_coppie_tabulate(numero_obj.distribuzione_successiva)
+        console.print(
+            f"Distribuzione successiva:\n{dist_successiva_json}"
+        )
+        
+        # stampiamo le uscite per ciclo
+        console.print(
+            f"scompensazione: [red]{numero_obj.scompensazione}[/red] | "
+            f"Uscite per ciclo: [green]{numero_obj.uscite_numero}[/green]"
+        )
+        
+        # stampiamo le informazioni sulle statistiche del numero
+        statistiche_colorate = fn.formatta_coppie_tabulate(numero_obj.statistiche)
+        console.print(
+            #f"[bold cyan]N.{numero_obj.valore:02d}[/bold cyan] | "
+            f"Statistiche: \n{statistiche_colorate}"
+        )
+        
+        # stampiamo le informazioni sul ciclo in corso del numero
+        ciclo_colorato = fn.formatta_coppie_tabulate(numero_obj.ciclo_in_corso)
+        console.print(
+            #f"[bold cyan]N.{numero_obj.valore:02d}[/bold cyan] | "
+            f"Ciclo in corso: \n{ciclo_colorato}"
+        )
+        
+        progress.update(task, advance=1)
+        
+# salviamo un json con i dati dei numeri analizzati
+import json
+output_path = Path(PATH_ESTR) / "numeri_analizzati.json"
+dati = [numero_obj.to_dict() for numero_obj in lista_numeri]
+with open(output_path, "w", encoding="utf-8") as f:
+    json.dump(dati, f, indent=2, ensure_ascii=False)
 
-# ordiniamo il dataframe in base alla colonna tra20
-df_previsioni = df_previsioni.sort_values(by=col, ascending=False)
 
-print(df_previsioni)
-
-
-""" lotto.load_number_statistics([17], 10)
-lotto.calculate_trend()
-#ambo.calcolo_zigzag(40)
-lotto.print_statistics()
-lotto.print_trend() """

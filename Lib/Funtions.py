@@ -1,7 +1,10 @@
 import csv
+import math
+import re
 from matplotlib import pyplot as plt
 import requests
 import zipfile
+import json
 
 import os
 
@@ -188,3 +191,49 @@ def progress(num=0, den=100, width=30):
     right = width - left
     print('\r[', '#' * left, ' ' * right, ']',
           f' {percent: .0f}%', sep='', end='', flush=True)
+    
+# 1. Calcolo esatto con la distribuzione binomiale
+def prob_esatte_uscite(n_estrazioni: int, k_uscite: int, p: float = 1/18) -> float:
+    return math.comb(n_estrazioni, k_uscite) * (p ** k_uscite) * ((1 - p) ** (n_estrazioni - k_uscite))
+
+def prob_empirica(k_uscite: int, dist: dict[int, int]) -> float:
+    totale_cicli = sum(dist.values())
+    return round(dist.get(k_uscite, 0) / totale_cicli, 4)
+
+def formatta_json_colorato(dati: dict, chiave_style: str = "bold magenta", valore_style: str = "bold green") -> str:
+    raw_json = json.dumps(dati, indent=2, ensure_ascii=False)
+    # Coloriamo separatamente le chiavi ("k":) e i valori numerici/stringa dopo i due punti
+    return re.sub(
+        r'("(?:\\.|[^"\\])*")(\s*:\s*)([^\s,\n]+)',
+        lambda m: f"[{chiave_style}]{m.group(1)}[/]{m.group(2)}[{valore_style}]{m.group(3)}[/]",
+        raw_json,
+    )
+
+def formatta_coppie_tabulate(dati: dict, chiave_style: str = "cyan", valore_style: str = "bright_green") -> str:
+    if not dati:
+        return "{}"
+    chiavi_formattate = {json.dumps(str(k)): v for k, v in dati.items()}
+    max_len = max(len(k) for k in chiavi_formattate)
+    righe = [
+        f"  [{chiave_style}]{k.ljust(max_len)}[/] : [{valore_style}]{json.dumps(v)}[/]"
+        for k, v in chiavi_formattate.items()
+    ]
+    return "{\n" + ",\n".join(righe) + "\n}"
+
+# ffunzione che conta le occorrenze di quante volte esce un numero dopo un altro numero dato
+# un elenco di numeri di una lista
+def conta_occorrenze_successive(lista: list[int]) -> dict[int, int]:
+    occorrenze = {}
+    # per ogni numero univoco in lista
+    for numero in set(lista):
+        occorrenze_numero = {}
+        for i in range(len(lista) - 1):
+            if lista[i] == numero:
+                successivo = lista[i + 1]
+                occorrenze_numero[successivo] = occorrenze_numero.get(successivo, 0) + 1
+        occorrenze[numero] = occorrenze_numero
+    
+    # ordiniamo il dizionario in base al numero di occorrenze decrescenti
+    for numero in occorrenze:
+        occorrenze[numero] = dict(sorted(occorrenze[numero].items(), key=lambda item: item[1], reverse=True))
+    return occorrenze

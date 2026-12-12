@@ -1,214 +1,326 @@
-import pandas as pd
-import numpy as np
-from itertools import permutations
-#import pandas_ta as ta
+# creiamo una classe che descrive il modello del numero
 import Lib.Funtions as fn
-import Lottomatica.Funtions as Lfn
-import Lib.Path as Path
+import Lib.Funtions as fn
+from Lib.Path import PATH_ESTR
 
-class Lotto:
+from rich.console import Console
+from rich.text import Text
+from rich.prompt import Prompt
+from rich.theme import Theme
+import pandas as pd
+from pathlib import Path
 
-    def __init__(self, path=Path.PATH_ESTR):
-        """Di default il path e' la cartella estrazioni"""
-        self._ruota = None
-        self._df = None
-        self._numero = None
-        self._path = path
 
-        # inizializziamo le variabili statistiche
-        self._totale_estrazioni = np.nan
-        self._elenco_uscite = np.nan
-        self._n_uscite = np.nan
-        self._frequenze = np.nan
-        self._frequenza_attuale = np.nan
-        self._ritardi = np.nan
-        self._ritardo_attuale = np.nan
-        self._ritardo_massimo = np.nan
-        self._ultimo_ritardo = np.nan
-        self._scompensazioni = np.nan
-        self._ultima_scompensazione = np.nan
-        self._scompensazione_attuale = np.nan
+from dataclasses import dataclass, field
+import json
+from typing import Any
 
-        # variabili per le spie
-        self._n_estr = None
-        self._spia_num, self._spia_rip, self._spia_estr = np.nan, np.nan, np.nan
+@dataclass
+class Numero:
+    valore: int
+    ritardi_precedenti: list[int] = field(default_factory=list)
+    indici: list[int] = field(default_factory=list)
+    estrazioni: list[int] = field(default_factory=list)
+    ritardo_attuale: int = 0
+    k_min: float = 0
+    k_max: float = 0
+    distribuzione_probabilita_empirica: dict[int, float] = field(default_factory=dict)
+    distribuzione_probabilita_reale: dict[int, float] = field(default_factory=dict)
+    distribuzione_differenze: dict[int, float] = field(default_factory=dict)
+    distribuzione_uscite: dict[int, float] = field(default_factory=dict)
+    distribuzione_differenze_uscite: dict[int, float] = field(default_factory=dict)
+    distribuzione_successiva: dict[int, float] = field(default_factory=dict)
+    uscite_numero: list[int] = field(default_factory=list)
+    scompensazione: float = 0
+    statistiche: dict[str, Any] = field(default_factory=dict)
+    ciclo_in_corso: dict[str, Any] = field(default_factory=dict)
 
-        # inizializziamo le variabili di statistica globali
-        self._statistiche = None
-        self._df_trend = None
-        self._previsione = None
+    def __post_init__(self) -> None:
+        if not isinstance(self.valore, int) or isinstance(self.valore, bool):
+            raise ValueError("Il valore deve essere un numero intero.")
+        if not (1 <= self.valore <= 90):
+            raise ValueError(f"Numero non valido ({self.valore}): deve essere tra 1 e 90.")
 
-    def set_ruota(self, ruota):
-        """Setta la ruota"""
-        self._ruota = ruota
+    @property
+    def decina(self) -> int:
+        """Restituisce la decina (1 per 1-10, 2 per 11-20, ..., 9 per 81-90)."""
+        return (self.valore - 1) // 10 + 1
 
-    def set_estrazioni(self):
-        """Carica le estrazioni di una ruota in un dataframe"""
-        r = self._path+self._ruota+'.csv'
-        estrazioni = fn.leggi_da_csv(r)
-        df = pd.DataFrame(estrazioni[1:], columns=estrazioni[0])
-        # eliminiamo le righe duplicate
-        df.drop_duplicates(inplace=True)
-        self._df = df
-        #return df
+    @property
+    def occorrenze(self) -> int:
+        """Numero totale di estrazioni in cui il numero è uscito."""
+        return len(self.estrazioni)
     
-    def get_estrazioni(self):
-        """Restituisce il dataframe delle estrazioni"""
-        return self._df
-    
-    def set_spia_numbers(self):
-        t = np.array([])
-        for i in self._elenco_uscite:
-            i = int(i) - 2
-            t = np.append(t, self._df.iloc[i-self._n_estr:i, 2:].values)
-        pf = pd.DataFrame(columns=['n_spia', 'rip'])
-        pf['n_spia'], pf['rip'] = np.unique(t.flatten(), return_counts=True)
-        pf.sort_values(by=['rip'], inplace=True)
-        spia, rip = pf.iloc[-1]
-        return spia, rip
-    
-    def get_spia_numbers(self):
-        """Restituisce la spia"""
-        return self._spia_num, self._spia_rip
+    @property
+    def ritardo_ultimo(self) -> int:
+        """Ultimo ritardo registrato (0 se non ci sono ritardi)."""
+        return self.ritardi_precedenti[-1] if self.ritardi_precedenti else 0
 
-    def set_number_statistics(self, numero, n_estr=10):
-        """
-        Elabora le informazioni statistiche sul numero e sui numeri inseiriti
-        Il numero va inserito come [] di numeri interi
-        """
-        #self.df = df
-        self._n_estr = n_estr
-        self._numero = numero
-        # il totale delle estrazioni e' dato dalla lunghezza del dataframe
-        self._totale_estrazioni = len(self._df)
-        # calcoliamo le posizioni di indice delle uscite del numero
-        self._elenco_uscite = Lfn.calculate_optputs_from_df(self._df, self._numero)
-        # il numero totali delle volte che e' uscito e' dato dalla lunghezza della lista
-        self._n_uscite = len(self._elenco_uscite)
-        if self._n_uscite > 0:
-            # il vettore delle frequenze e' dato dal vettore del numero di uscite diviso il vettore dell'indice del vettore stesso + 1
-            self._frequenze = self._elenco_uscite / (np.arange(len(self._elenco_uscite))+1)
-            # la frequenza media (ultima frequenza o frequenza attuale) e' data dal totale delle estrazioni diviso il numero di uscite
-            self._frequenza_attuale = round(float(self._totale_estrazioni/self._n_uscite), 2)
-            # l'elenco dei ritardi e' dato dal vettore dei ritardi
-            self._ritardi = Lfn.calculate_delay_from_df(self._df, self._numero)
-            # il ritardo attuale e' dato dalla differenza tra il totale delle estrazioni e l'indice l'ultima uscita
-            self._ritardo_attuale = self._totale_estrazioni - self._elenco_uscite[-1]
-            # calcoliamo il ritardo massimo storico
-            self._ritardo_massimo = self._ritardi.max()
-            # salviamo l'ultimo ritardo
-            self._ultimo_ritardo = self._ritardi[-1]
-            # calcoliamo la scompensazione
-            self._scompensazioni = self._ritardi - self._frequenze
-            # calcoliamo la scompensazione attuale e l'ultima scompensazione
-            self._ultima_scompensazione = self._scompensazioni.sum()
-            self._scompensazione_attuale = self._ultima_scompensazione + (self._ritardo_attuale - self._frequenza_attuale)     
-            # calcoliamo le spie
-            self._spia_num, self._spia_rip = self.set_spia_numbers()
-            # salviamo le statistiche in un dizionario
+    @property
+    def ritardo_massimo(self) -> int:
+        """Ritardo massimo registrato (0 se non ci sono ritardi)."""
+        return max(self.ritardi_precedenti) if self.ritardi_precedenti else 0
+    
+    # metodo poer aggiornare il ritardo
+    def aggiorna_ritardo(self, index_estrazione: int) -> None:
+        """Aggiorna il ritardo attuale basandosi sull'indice dell'estrazione corrente."""
+        if self.ritardi_precedenti:
+            self.ritardo_attuale = index_estrazione - self.estrazioni[-1]
         else:
+            self.ritardo_attuale = index_estrazione
 
-            print(f'{self._numero}, non è mai uscito')
-
-        self._statistiche = {
-            'ruota': self._ruota,
-            'numero': self._numero,
-            'n_uscite': self._n_uscite,
-            'totale_estrazioni': self._totale_estrazioni,
-            'frequenza_attuale': self._frequenza_attuale,
-            'ritardo_attuale': self._ritardo_attuale,
-            'ritardo_massimo': self._ritardo_massimo,
-            'ultimo_ritardo': self._ultimo_ritardo,
-            'ultima_scompensazione': self._ultima_scompensazione,
-            'scompensazione_attuale': self._scompensazione_attuale,
-            'spia_num': self._spia_num,
-            'spia_rip': self._spia_rip,
-            'spia_estr': self._n_estr
+    def to_dict(self) -> dict[str, Any]:
+        """Rappresentazione serializzabile sempre aggiornata."""
+        return {
+            "valore": self.valore,
+            "decina": self.decina,
+            "ritardi_precedenti": list(self.ritardi_precedenti),
+            "ritardo_attuale": self.ritardo_attuale, 
+            "ritardo_ultimo": self.ritardo_ultimo,
+            "ritardo_massimo": self.ritardo_massimo,
+            "occorrenze": self.occorrenze,
+            # Se 'estrazioni' conterrà oggetti complessi (es. Estrazione),
+            # potrai convertire ciascun elemento in stringa o dict qui.
+            "estrazioni": list(self.estrazioni),
+            "indici": list(self.indici),
+            "uscite_numero": list(self.uscite_numero),
+            "scompensazione": self.scompensazione,
+            "statistiche": self.statistiche,
+            "ciclo_in_corso": self.ciclo_in_corso,
+            # TODO: inserire i valori k e le distribuzioni in un oggetto {}
+            "probabilita": {
+                "k_min": self.k_min,
+                "k_max": self.k_max,
+                "distribuzione_probabilita_empirica": self.distribuzione_probabilita_empirica,
+                "distribuzione_probabilita_teorica": self.distribuzione_probabilita_reale,
+                "distribuzione_differenze_probabilità": self.distribuzione_differenze,
+                "distribuzione_differenze_uscite": self.distribuzione_differenze_uscite,
+                "distribuzione_uscite": self.distribuzione_uscite,
+                "distribuzione_possibile_uscita_successiva": self.distribuzione_successiva
+            }
         }
-    
-    def get_uscite(self):
-        """Restituisce il numero di uscite"""
-        return self._n_uscite
-    
-    def get_statistics(self):
-        """Restituisce le statistiche"""
-        return self._statistiche
-    
-    def print_statistics(self):
+
+    def to_json(self, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
         
-        for k, v in self._statistiche.items():
-            print(f'{k}: {v}')
-
-    def calculate_zigzag_indicator(self, percentage):
-        """
-        Calcola il grafico a zigzag
-        """
-
-        # Calcola i punti ZigZag
-        zigzag_result = fn.zigzag(self._df_trend, percentage)
-
-        # salviamo i punti ZigZag nel dataframe
-        self._df_trend['zigzag'] = np.nan
-        for index, value, pivot_type in zigzag_result:
-            self._df_trend.loc[index, 'zigzag'] = value
-
+# Estrazione
+class Estrazione:
+    def __init__(self, id: int, data: str, ruota: str, numeri: list[int]):
+        self.id = id
+        self.data = data
+        self.ruota = ruota     # la ruota su cui è avvenuta l'estrazione
+        self.nums = numeri     # lista di oggetti Numero
+        # convertiamo i numeri in oggetti Numero
+        self.Numeri = [Numero(n) if not isinstance(n, Numero) else n for n in self.nums]
         
-        # Stampa i risultati
-        print("Punti ZigZag trovati:")
-        for point in zigzag_result:
-            index, value, pivot_type = point
-            timestamp = self._df_trend["close"].iloc[index]
-            print(f"Indice: {index}, Timestamp: {timestamp}, Valore: {value}, Tipo: {pivot_type}")   
-
-    def calculate_trend(self):
-
-        l10 = 10
-        l30 = 30 
-
+# modello di archiviazione delle estrazioni
+class ArchivioEstrazioni:
+    def __init__(self, ruota: str, console: Console):
+        self.ruota = ruota
+        self._console = console
+        
+        # inizializiamo un archivio vuoto per le estrazioni della ruota specificata
+        self.archivio = pd.DataFrame(columns=["data", "ruota", "1", "2", "3", "4", "5"])
+        
+    
+    # metodo per importare le estrazioni dal web
+    def importa_estrazioni_web(self):
+        
+        # aggiorniamo l'archivio delle estrazioni dal web
+        update = Prompt.ask(
+                "[bold green]Vuoi aggiornare l'archivio? (s/n):[/bold green] ", 
+                console=self._console,
+                default="n"
+                ).lower()
+        if update == 's':
+            # scarichiamo l'archivio
+            fn.update_archivio()
+        else:
+            self._console.print("Archivio non aggiornato.", style="bold red")   
+            return
+        
+    # carichiamo la ruota
+    def carica_ruota(self):
+        self._console.print(f"Caricamento archivio per la ruota [bold yellow]{self.ruota}[/bold yellow]", style="bold green")
+        
         try:
-            # utilizzo le funzioni di pandas_ta per calcolare il trend della scompensazione
-            self._df_trend = pd.DataFrame()
-            self._df_trend['scompensi'] = self._scompensazioni
-            # aggiungo la colonna close perche' la funzione ta.sma la richiede
-            self._df_trend['close'] = self._df_trend['scompensi'].cumsum()
-            sma10 = self._df_trend.ta.sma(length=l10)
-            sma30 = self._df_trend.ta.sma(length=l30)
-            self._df_trend = pd.concat([self._df_trend, sma10, sma30], axis=1)
-            self._df_trend['scomp_sigLine'] = np.where(self._df_trend['SMA_10'] > self._df_trend['SMA_30'], 1, 0 )
-            self._df_trend['scomp_position'] = self._df_trend['scomp_sigLine'].diff()
-            self._df_trend["Status"] = np.where(self._df_trend['scomp_sigLine'] == 0, 'F', 'R')
-            self._trend = self._df_trend['Status'].iloc[-1]
-            self._statistiche['trend'] = self._trend
+            file_path = f"{PATH_ESTR}/{self.ruota}.csv"
+            self.archivio = pd.read_csv(file_path)
+            self._console.print(f"Archivio per la ruota [bold yellow]{self.ruota}[/bold yellow] caricato con successo.", style="bold green")
+            
+            # printiamo una piccola anteprima dell'archivio
+            self._console.print(f"\nAnteprima archivio per la ruota [bold yellow]{self.ruota}[/bold yellow]:", style="dim")
+            self._console.print(self.archivio.head(), style="dim")
+            
+            # printiamo le dimensioni dell'archivio
+            self._console.print(f"\nDimensioni archivio: {self.archivio.shape}", style="dim")
+            
+        except FileNotFoundError:
+            self._console.print(f"Archivio per la ruota [bold yellow]{self.ruota}[/bold yellow] non trovato.", style="bold red")
+            return
 
-        except:
-            print('Impossibile calcolare il trend')
-            self._statistiche['trend'] = np.nan
-
-    def print_trend(self):
-        if self._statistiche['trend'] is not np.nan:
-            fn.plot_graph(self._df_trend[['close', 'SMA_10', 'SMA_30']])
-        #print(self.df_trend.columns)
-
-    def load_forecast(self):
-
-        #temp = self.carica_estrazioni(ruota)
-        df = pd.DataFrame()
-
-        # calcoliamo le previsioni
-        for i in range(1, 91):
-
-            self.set_number_statistics([i])
-            self.calculate_trend()
-            nuovo_df = pd.DataFrame([self._statistiche])
-            df = pd.concat([df, nuovo_df], ignore_index=True)
-            #df = df.append(self.statistiche, ignore_index=True)
+    # metodo per analizzare un numero specifico nella ruota
+    def analizza_numero(self, numero: int) -> Numero:
+        """Restituisce informazioni sul ritardo e sulle estrazioni di un numero specifico."""
+        indici = [i for i, estrazione in enumerate(self.archivio.values) if numero in estrazione[2:]]
+        # ad ogni indice aggiungiamo 1 per avere la posizione reale nell'archivio (1-based)
+        estrazioni_numero = [i + 1 for i in indici]
+        ritardo_attuale = 0
+        if indici:
+            # elenco dei ritardi tra le estrazioni del numero
+            ritardi = []
+            # aggiungiamo il primo ritardo come l'indice della prima estrazione per uniformità
+            # se esce alla prima estrazione 0 mettiamo 0
+            primo_ritardo = estrazioni_numero[0] - 1
+            ritardi = [primo_ritardo] + [estrazioni_numero[i] - estrazioni_numero[i-1] for i in range(1, len(estrazioni_numero))]
+            ritardo_attuale = len(self.archivio) - estrazioni_numero[-1]
+            occorrenze = len(indici)
+            ritardo_massimo = max(ritardi) if ritardi else 0
+        else:
+            occorrenze = 0
+            ritardo_attuale = len(self.archivio)
+            ritardo_massimo = 0
+            ritardi = []
+        return Numero(
+            valore=numero,
+            ritardi_precedenti=ritardi,
+            indici=indici,
+            estrazioni=estrazioni_numero,
+            ritardo_attuale=ritardo_attuale
+        )
         
-        df = df[(df['ritardo_attuale'] < df['frequenza_attuale']) & (df['scompensazione_attuale'] < 0) & (df['trend'] == 'F')].sort_values(by='frequenza_attuale', ascending=False)
-        self._previsione = df['numero'].values
-        # stampiamo le previsioni 
-        print(f"i numeri da giocare su {self._ruota} sono: {self._previsione.tolist()}")
-        #return f"i numeri da giocare su {ruota} sono: {self.previsione}"
+    # metodo per analizzare la probabilità di uscita di un numero analizzando cicli da 90 estrazioni
+    def probabilita_uscita(self, numero: int, limiti: tuple[float, float] = (0.125, 0.875)) -> dict:
+        """Calcola la probabilità di uscita di un numero analizzando cicli da 90 estrazioni."""
+        estrazioni = self.archivio
+        numero_cicli = len(estrazioni) // 90
+        
+        # modello teorico di distribuzione delle uscite del numero 
+        # in cicli da 90 estrazioni
+        """ probabilita_cumulativa = 0
+        k_min = 0
+        k_max = 0
+        for k in range(0, 16):
+            probabilita_cumulativa += fn.prob_esatte_uscite(90, k)
+            if probabilita_cumulativa >= limiti[0] and k_min == 0:
+                k_min = k
+            if probabilita_cumulativa >= limiti[1]:
+                k_max = k
+                break """
+        
+        # calcolo delle uscite del numero in ciascun ciclo da 90 estrazioni
+        uscite_numero = []
+        for ciclo in range(numero_cicli):
+            # l'estrazione è un array dei valori delle ultime 5 colonne
+            estrazioni_ciclo = estrazioni[ciclo*90:(ciclo+1)*90].values.flatten()
+            uscite = sum(1 for estrazione in estrazioni_ciclo if numero == estrazione)
+            uscite_numero.append(uscite)
+            
+        # calcoliamo la scompensazione, come differenza tra uscite per ogni ciclo
+        # e la media teorica di uscite attese per ciclo (90 * 1/18)
+        scompensazione = sum((uscite - 90 * (1/18)) for uscite in uscite_numero)
+        
+        # calcolo della distribuzione reale delle uscite del numero 
+        # nei cicli da 90 estrazioni
+        distribuzione_uscite = {}
+        for uscite in uscite_numero:
+            if uscite not in distribuzione_uscite:
+                distribuzione_uscite[uscite] = 0
+            distribuzione_uscite[uscite] += 1
 
-    def get_forecast(self):
-        """Restituisce le previsioni"""
-        return self._previsione.tolist()
+        # ordiniamo la distribuzione delle uscite per chiave
+        distribuzione_uscite = dict(sorted(distribuzione_uscite.items()))
+        
+        # determiniamo un dizionario dove dopo ogni numero di uscita ci dice quante volte è uscito nel ciclo successivo
+        distribuzione_successiva = fn.conta_occorrenze_successive(uscite_numero)
+        
+        # calcolo della probabilità empirica cumulativa e determinazione dei limiti k_min e k_max
+        probabilita_cumulativa = 0
+        k_min = 0
+        k_max = 0
+        dizionario_probabilita_empirica = {}
+        for k in range(0, 16):
+            probabilità = fn.prob_empirica(k, distribuzione_uscite)
+            dizionario_probabilita_empirica[k] = round(probabilità * 100, 2)
+            
+        for k in range(0, 16):
+            probabilità = fn.prob_empirica(k, distribuzione_uscite)
+            probabilita_cumulativa += round(probabilità * 100, 2)
+            if probabilita_cumulativa < limiti[0]*100:
+                k_min = k
+            if probabilita_cumulativa > limiti[1]*100:
+                k_max = k
+                break
+            
+        # determiniamo la propabilità reale delle uscite 
+        dizionario_probabilita_reale = {}
+        for k in range(0, 16):
+            probabilità = fn.prob_esatte_uscite(90, k)
+            dizionario_probabilita_reale[k] = round(probabilità * 100, 2)
+        
+        # determiniamo per ogni chiave la differenza tra probabilità empirica e probabilità reale
+        dizionario_differenze = {}
+        for k in range(0, 16):
+            differenza = dizionario_probabilita_empirica.get(k, 0) - dizionario_probabilita_reale.get(k, 0)
+            dizionario_differenze[k] = round(differenza, 2)
+            
+        # calcoliamo la differenza in termini di uscite data dalla differenza tra probabilità empirica e probabilità reale
+        # per 90 estrazioni per ciclo
+        differenze_uscite = {}
+        for k in range(0, 16):
+            differenze_uscite[k] = round((dizionario_differenze.get(k, 0) * 90 / 100), 0)
+        
+        # determiniamo la media osservata delle uscite del numero
+        cicli = numero_cicli - 1
+        totale_uscite = 0
+        media_osservata = 0
+        for _ in range(cicli):
+            uscite_nel_ciclo = uscite_numero[_]
+            totale_uscite += uscite_nel_ciclo
+        if cicli > 0:
+            media_osservata = totale_uscite / cicli
+            
+        # dati relativi all'ultimo ciclo in corso
+        inizio, fine = estrazioni.iloc[ciclo*90:(ciclo+1)*90].index[[0, -1]]
+        data_inizio = estrazioni['Data'].iloc[fine]
+        data_fine = estrazioni['Data'].iloc[-1]
+        df_ciclo_in_corso = estrazioni.iloc[fine+1:]
+        uscite_ciclo_in_corso = sum(1 for estrazione in df_ciclo_in_corso.values.flatten() if numero == estrazione)
+        estrazioni_rimanenti = 90 - len(df_ciclo_in_corso)
+        
+        # individuiamo in che punto della distribuzione si trova
+        posizione_distribuzione = None
+        if uscite_ciclo_in_corso < k_min:
+            posizione_distribuzione = f"<{limiti[0]*100:.1f}%"
+        elif uscite_ciclo_in_corso > k_max:
+            posizione_distribuzione = f">{limiti[1]*100:.1f}%"
+        else:
+            posizione_distribuzione = f"nel {((limiti[1]*100) - (limiti[0]*100)):.1f}% "
+        
+        media_attesa = 90 * (1/18)
+        
+        return {
+            "k_min": k_min,
+            "k_max": k_max,
+            "distribuzione_probabilita_empirica": dizionario_probabilita_empirica,
+            "distribuzione_probabilita_reale": dizionario_probabilita_reale,
+            "distribuzione_differenze": dizionario_differenze,
+            "distribuzione_differenze_uscite": differenze_uscite,
+            "distribuzione_uscite": distribuzione_uscite,
+            "distribuzione_successiva": distribuzione_successiva,
+            "uscite_numero": uscite_numero,
+            "scompensazione": scompensazione,
+            "statistiche": {
+                "cicli": cicli, 
+                "media_attesa": media_attesa, 
+                "media_osservata": round(media_osservata, 2)
+            },
+            "ciclo_in_corso": {
+                "data_inizio": data_inizio,
+                "data_fine": data_fine,
+                "uscite": uscite_ciclo_in_corso,
+                "estrazioni_rimanenti": estrazioni_rimanenti,
+                "posizione_distribuzione": posizione_distribuzione,
+                "scompensazione_prevista": (scompensazione + uscite_ciclo_in_corso - media_attesa)
+            }
+        }
